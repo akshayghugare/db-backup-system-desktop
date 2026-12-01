@@ -3,5 +3,4 @@ node_modules/
 app/
 # installers
 release/
-# team defaults contain database credentials — never commit
-config/defaults.json
+

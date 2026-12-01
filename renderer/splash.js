@@ -18,7 +18,7 @@ const render = (state) => {
   $("dots").hidden = !busy;
 
   const loader = $("loader");
-  loader.classList.toggle("idle", state.phase === "setup");
+  loader.classList.toggle("idle", false);
   loader.classList.toggle("error", state.phase === "error");
 
   for (const li of $("steps").children) {
@@ -35,16 +35,13 @@ const render = (state) => {
 
   const actions = $("actions");
   actions.replaceChildren();
-  if (state.phase === "setup") {
-    actions.append(button("Set up database", () => window.desktop.openSettings(), true));
-  } else if (state.phase === "error") {
+  if (state.phase === "error") {
     actions.append(
       button("Try again", () => window.desktop.retry(), true),
-      button("Settings", () => window.desktop.openSettings()),
       button("Open logs", () => window.desktop.openLogs())
     );
   } else if (state.phase === "waiting") {
-    actions.append(button("Settings", () => window.desktop.openSettings()), button("Open logs", () => window.desktop.openLogs()));
+    actions.append(button("Try again now", () => window.desktop.retry(), true), button("Open logs", () => window.desktop.openLogs()));
   }
   document.title = state.phase === "ready" ? "DB Backup & Restore" : `${state.title} — DB Backup & Restore`;
 };

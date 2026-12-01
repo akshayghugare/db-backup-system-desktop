@@ -64,7 +64,14 @@ if (!fs.existsSync(path.join(FRONTEND_OUT, "index.html"))) fail("The frontend bu
 const defaults = path.join(ROOT, "config", "defaults.json");
 if (fs.existsSync(defaults)) {
   step("Including team defaults from config/defaults.json");
-  JSON.parse(fs.readFileSync(defaults, "utf8")); // fail early on invalid JSON
+  const parsed = JSON.parse(fs.readFileSync(defaults, "utf8")); // fail early on invalid JSON
+  if (parsed.db) fail("config/defaults.json must not contain database details (\"db\"). The desktop app uses the website API; remove the \"db\" block.");
+  if (!parsed.apiUrl || /your-api|example\.com/.test(parsed.apiUrl)) {
+    fail('config/defaults.json → "apiUrl" is not set to your server (it still has the example address). Set it to your DB Backup & Restore backend, e.g. "https://my-api.onrender.com" (or "http://localhost:4800" to test on this computer), then build again.');
+  }
+  if (/localhost|127\.0\.0\.1/.test(parsed.apiUrl)) {
+    console.warn(`  ⚠ apiUrl is ${parsed.apiUrl} — this build only works on this computer. Use your deployed server address for an installer you hand out.`);
+  }
   fs.copyFileSync(defaults, path.join(OUT, "defaults.json"));
 }
 

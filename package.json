@@ -63,7 +63,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "DB Backup & Restore",
       "uninstallDisplayName": "DB Backup & Restore",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": true
     },
     "mac": {
       "target": [

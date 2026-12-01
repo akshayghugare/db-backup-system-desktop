@@ -1,5 +1,16 @@
 "use strict";
 
+/**
+ * DB Backup & Restore — desktop app.
+ *
+ * The app has no database settings and holds no database credentials. It starts a small local agent
+ * (the same backend code, in "agent mode") that:
+ *   - runs backups & restores on this computer, so "Restore TO localhost" works, after the website approves each one;
+ *   - forwards everything else — sign-in, registration, license keys, plans, billing, history, admin — to the
+ *     website API, which is the single source of truth for accounts, licenses, subscriptions and usage.
+ * The window shows the same web app as the website: sign in → activate (license key or free plan) → use.
+ */
+
 const fs = require("node:fs");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
@@ -7,6 +18,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } 
 
 const { Backend } = require("./backend");
 const config = require("./config");
+const { deviceId, deviceName } = require("./device");
 
 const APP_NAME = "DB Backup & Restore";
 app.setName(APP_NAME);
@@ -20,20 +32,19 @@ const LOG_DIR = path.join(app.getPath("userData"), "logs");
 
 let settings = null;
 let mainWindow = null;
-let settingsWindow = null;
 let appOrigin = null;
 let generation = 0;
 const backend = new Backend({ appRoot: APP_ROOT, logDir: LOG_DIR });
 
-/** State shown on the startup screen. phase: setup | starting | waiting | error | ready */
-let state = { phase: "starting", title: "Starting", message: "Starting the local backend…", detail: null, step: 0 };
+/** State shown on the startup screen. phase: starting | waiting | error | ready */
+let state = { phase: "starting", title: "Starting", message: "Starting…", detail: null, step: 0 };
 
 const setState = (next) => {
   state = { ...state, detail: null, ...next };
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:state", state);
 };
 
-/** True only for our own local pages (startup screen, settings) — never for the web app or anything remote. */
+/** True only for our own local startup page — never for the web app or anything remote. */
 const isRendererUrl = (url) => {
   try {
     if (!String(url).startsWith("file:")) return false;
@@ -46,7 +57,7 @@ const isRendererUrl = (url) => {
 const fromRenderer = (event) => isRendererUrl(event.senderFrame?.url || "");
 
 /* ------------------------------------------------------------------ */
-/* Windows                                                             */
+/* Window                                                              */
 /* ------------------------------------------------------------------ */
 
 const restoreBounds = () => {
@@ -99,7 +110,8 @@ const createMainWindow = () => {
   });
 
   const contents = mainWindow.webContents;
-  // Only our startup screen and the local app may load in this window; everything else opens in the browser.
+  // Only our startup screen and the local app may load in this window; everything else (Stripe, the website)
+  // opens in the browser.
   contents.on("will-navigate", (event, url) => {
     if (isRendererUrl(url) || (appOrigin && url.startsWith(`${appOrigin}/`))) return;
     event.preventDefault();
@@ -124,38 +136,8 @@ const showStartupScreen = () => {
   else mainWindow.webContents.send("desktop:state", state);
 };
 
-const openSettings = () => {
-  if (settingsWindow && !settingsWindow.isDestroyed()) {
-    settingsWindow.focus();
-    return;
-  }
-  settingsWindow = new BrowserWindow({
-    width: 720,
-    height: 820,
-    minWidth: 600,
-    minHeight: 600,
-    parent: mainWindow ?? undefined,
-    modal: Boolean(mainWindow),
-    show: false,
-    title: `Settings — ${APP_NAME}`,
-    icon: ICON,
-    backgroundColor: "#0b0814",
-    autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
-  });
-  settingsWindow.setMenu(null);
-  settingsWindow.once("ready-to-show", () => settingsWindow.show());
-  settingsWindow.on("closed", () => (settingsWindow = null));
-  settingsWindow.webContents.on("will-navigate", (event) => event.preventDefault());
-  settingsWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  void settingsWindow.loadFile(path.join(RENDERER, "settings.html"));
-};
-
 /* ------------------------------------------------------------------ */
-/* Backend lifecycle                                                   */
+/* Local agent lifecycle                                               */
 /* ------------------------------------------------------------------ */
 
 const boot = async () => {
@@ -165,38 +147,39 @@ const boot = async () => {
   settings = await config.load(APP_ROOT);
   showStartupScreen();
 
-  if (!settings.db) {
+  if (!settings.apiUrl) {
     setState({
-      phase: "setup",
-      title: "Welcome",
-      message: "Connect the app database to get started. It stores user accounts and history — use the same database as the website so both stay in sync.",
-      step: -1,
+      phase: "error",
+      title: "This copy of the app is not configured",
+      message: "It does not know the address of the DB Backup & Restore server. Download the app again from the website.",
+      detail: 'Build setting missing: "apiUrl" in db-backup-system-desktop/config/defaults.json.',
+      step: 0,
     });
-    openSettings();
     return;
   }
 
-  setState({ phase: "starting", title: "Starting", message: "Starting the local backend…", step: 0 });
+  setState({ phase: "starting", title: "Starting", message: "Starting the app on this computer…", step: 0 });
   try {
     await backend.stop();
-    appOrigin = await backend.start(settings);
+    appOrigin = await backend.start({
+      port: settings.port,
+      apiUrl: settings.apiUrl,
+      websiteUrl: settings.websiteUrl,
+      allowDockerLocalDb: settings.allowDockerLocalDb,
+      deviceId: deviceId(app.getPath("userData")),
+      deviceName: deviceName(),
+    });
   } catch (error) {
     setState({ phase: "error", title: "Could not start", message: error.message, step: 0 });
     return;
   }
   if (!isCurrent()) return;
 
-  setState({ phase: "starting", title: "Connecting", message: `Connecting to "${settings.db.name}" on ${settings.db.host}…`, step: 1 });
+  const host = new URL(settings.apiUrl).host;
+  setState({ phase: "starting", title: "Connecting", message: `Connecting to ${host}…`, step: 1 });
   const healthy = await backend.waitUntilHealthy((body) => {
-    if (!isCurrent()) return;
-    if (!body) return; // still starting
-    setState({
-      phase: body.startup_attempts > 1 ? "waiting" : "starting",
-      title: body.startup_attempts > 1 ? "Waiting for the database" : "Connecting",
-      message: body.startup_attempts > 1 ? "The app database is not ready yet. Retrying automatically…" : `Connecting to "${settings.db.name}" on ${settings.db.host}…`,
-      detail: body.startup_attempts > 1 ? body.message : null,
-      step: 1,
-    });
+    if (!isCurrent() || !body) return;
+    setState({ phase: "waiting", title: "Waiting for the server", message: "Retrying automatically…", detail: body.message, step: 1 });
   }, isCurrent);
   if (!healthy || !isCurrent()) return;
 
@@ -210,8 +193,8 @@ backend.on("crash", ({ code, tail }) => {
   appOrigin = null;
   setState({
     phase: "error",
-    title: "The backend stopped",
-    message: `The local backend stopped unexpectedly${code !== null && code !== undefined ? ` (exit code ${code})` : ""}.`,
+    title: "The app stopped",
+    message: `The app's local service stopped unexpectedly${code !== null && code !== undefined ? ` (exit code ${code})` : ""}.`,
     detail: tail.slice(-12).join("\n") || null,
     step: 1,
   });
@@ -219,66 +202,7 @@ backend.on("crash", ({ code, tail }) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Database test (settings window)                                     */
-/* ------------------------------------------------------------------ */
-
-const testDatabase = async (db) => {
-  const normalised = config.normaliseDb(db);
-  if (!normalised) return { ok: false, message: "Enter the host, database name and user name." };
-  let pg;
-  try {
-    pg = require(path.join(APP_ROOT, "backend", "node_modules", "pg"));
-  } catch {
-    return { ok: false, message: 'The backend files are missing. Run "npm run build:app" in db-backup-system-desktop.' };
-  }
-  const client = new pg.Client({
-    host: normalised.host,
-    port: normalised.port,
-    user: normalised.user,
-    password: normalised.password,
-    database: normalised.name,
-    ssl: normalised.ssl ? { rejectUnauthorized: false } : false,
-    connectionTimeoutMillis: 10_000,
-    application_name: "db-backup-desktop-settings",
-  });
-  try {
-    await client.connect();
-    const { rows } = await client.query(
-      `SELECT current_setting('server_version') AS version,
-              to_regclass('public.schema_migrations') IS NOT NULL AS has_migrations,
-              to_regclass('public.users') IS NOT NULL AS has_users`
-    );
-    const info = rows[0];
-    if (!info.has_migrations || !info.has_users) {
-      return {
-        ok: true,
-        warning: true,
-        message: `Connected (PostgreSQL ${info.version}), but this database has not been migrated yet. Run "npm run migrate" and "npm run seed" in db-backup-system-bakcend with these credentials, or pick the database the website uses.`,
-      };
-    }
-    const users = await client.query(`SELECT count(*)::int AS count FROM users`);
-    return { ok: true, message: `Connected to "${normalised.name}" (PostgreSQL ${info.version}) — ${users.rows[0].count} user account(s). Ready.` };
-  } catch (error) {
-    const message =
-      error.code === "3D000"
-        ? `The database "${normalised.name}" does not exist. Run "npm run migrate" in db-backup-system-bakcend with these credentials to create it.`
-        : error.code === "28P01"
-          ? "Wrong user name or password."
-          : error.code === "ECONNREFUSED"
-            ? `Nothing is listening on ${normalised.host}:${normalised.port}. Check the host and port, and that PostgreSQL is running.`
-            : error.code === "ENOTFOUND"
-              ? `The host "${normalised.host}" was not found.`
-              : /SSL|ssl/.test(error.message)
-                ? `${error.message}. Try switching "Use SSL" ${normalised.ssl ? "off" : "on"}.`
-                : error.message;
-    return { ok: false, message };
-  } finally {
-    await client.end().catch(() => undefined);
-  }
-};
-
-/* ------------------------------------------------------------------ */
-/* IPC                                                                 */
+/* IPC (startup screen only)                                           */
 /* ------------------------------------------------------------------ */
 
 const guard = (handler) => (event, ...args) => {
@@ -288,39 +212,7 @@ const guard = (handler) => (event, ...args) => {
 
 ipcMain.handle("desktop:getState", guard(() => state));
 ipcMain.handle("desktop:retry", guard(() => restart()));
-ipcMain.handle("desktop:openSettings", guard(() => openSettings()));
 ipcMain.handle("desktop:openLogs", guard(() => shell.openPath(LOG_DIR)));
-
-ipcMain.handle(
-  "settings:get",
-  guard(async () => {
-    const current = settings ?? (await config.load(APP_ROOT));
-    return {
-      db: current.db ?? { host: "", port: 5432, user: "", password: "", name: "", ssl: true },
-      allowRegistration: current.allowRegistration,
-      allowDockerLocalDb: current.allowDockerLocalDb,
-      source: current.source,
-      encrypted: await config.canEncrypt(),
-      configPath: config.configPath(),
-      version: app.getVersion(),
-    };
-  })
-);
-ipcMain.handle("settings:test", guard((db) => testDatabase(db)));
-ipcMain.handle(
-  "settings:save",
-  guard(async (input) => {
-    const db = config.normaliseDb(input?.db);
-    if (!db) return { ok: false, message: "Enter the host, database name and user name." };
-    const current = settings ?? (await config.load(APP_ROOT));
-    settings = { ...current, db, allowRegistration: Boolean(input.allowRegistration), allowDockerLocalDb: Boolean(input.allowDockerLocalDb), source: "user" };
-    await config.save(settings);
-    settingsWindow?.close();
-    restart();
-    return { ok: true };
-  })
-);
-ipcMain.handle("settings:close", guard(() => settingsWindow?.close()));
 
 /* ------------------------------------------------------------------ */
 /* Menu (hidden; press Alt to show)                                    */
@@ -331,8 +223,7 @@ const buildMenu = () =>
     {
       label: "App",
       submenu: [
-        { label: "Settings…", accelerator: "CmdOrCtrl+,", click: openSettings },
-        { label: "Restart backend", click: restart },
+        { label: "Restart", click: restart },
         { label: "Open logs folder", click: () => void shell.openPath(LOG_DIR) },
         { type: "separator" },
         { role: "quit" },
@@ -363,8 +254,8 @@ const buildMenu = () =>
               message: `${APP_NAME} ${app.getVersion()}`,
               detail:
                 `Electron ${process.versions.electron} · Node ${process.versions.node}\n` +
-                `Local backend: ${appOrigin ?? "not running"}\n` +
-                `Settings: ${config.configPath()}\nLogs: ${LOG_DIR}`,
+                `Server: ${settings?.apiUrl ?? "not configured"}\n` +
+                `Local app: ${appOrigin ?? "not running"}\nLogs: ${LOG_DIR}`,
             }),
         },
       ],

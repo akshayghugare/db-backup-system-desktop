@@ -80,27 +80,25 @@ class Backend extends EventEmitter {
     // Start from the user's environment, but drop anything that could point the backend somewhere else.
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/^(DB_|DATABASE_URL|RENDER|HOST$|PORT$|FRONTEND_ORIGIN|JWT_|ALLOW_|SEED_)/i.test(key)) delete env[key];
+      if (/^(DB_|DATABASE_URL|RENDER|HOST$|PORT$|FRONTEND_ORIGIN|JWT_|ALLOW_|SEED_|STRIPE_|BILLING_URL$|DESKTOP_DB_PASSWORD$|AGENT_|DEVICE_|LICENSE_)/i.test(key)) delete env[key];
     }
     Object.assign(env, {
       ELECTRON_RUN_AS_NODE: "1",
       HOST: "127.0.0.1",
       PORT: String(this.port),
       FRONTEND_ORIGIN: origin,
-      DB_HOST: config.db.host,
-      DB_PORT: String(config.db.port),
-      DB_USER: config.db.user,
-      DB_PASSWORD: config.db.password,
-      DB_NAME: config.db.name,
-      DB_SSL: config.db.ssl ? "true" : "false",
-      JWT_SECRET: config.jwtSecret,
-      JWT_EXPIRES_IN: config.jwtExpiresIn,
-      ALLOW_REGISTRATION: config.allowRegistration ? "true" : "false",
+      // Agent mode: no database here. Accounts, licenses, billing and usage live on the website API.
+      AGENT_REMOTE_URL: config.apiUrl,
+      DEVICE_ID: config.deviceId,
+      DEVICE_NAME: config.deviceName,
+      // Build option (config/defaults.json): allow "localhost" PostgreSQL that runs in Docker on this computer.
       ALLOW_DOCKER_LOCAL_DB: config.allowDockerLocalDb ? "true" : "false",
+      // Payments happen on the website; the app's "Upgrade" buttons open it in the browser.
+      BILLING_URL: config.websiteUrl || config.apiUrl,
     });
 
     const log = this.openLog();
-    log.write(`\n===== ${new Date().toISOString()} starting backend on ${origin} (database "${config.db.name}" on ${config.db.host}:${config.db.port}) =====\n`);
+    log.write(`\n===== ${new Date().toISOString()} starting the local agent on ${origin} (server ${config.apiUrl}) =====\n`);
 
     const child = spawn(process.execPath, [this.serverPath], {
       cwd: this.backendDir,

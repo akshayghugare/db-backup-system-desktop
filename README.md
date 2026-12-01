@@ -37,17 +37,13 @@ It's kept as a separate folder because Electron is about 200 MB. Putting it in t
 
 You don't need Node.js or anything else. The app contains everything.
 
-### First start: connect the app database
-On the first start, a **Settings** window opens. This is the database that stores **user accounts, approvals and history**:
-
-1. Use **the same database as the website** (your Aiven database), so you sign in with the same account and see the same history. Either paste the connection URL and click **Fill**, or type in Host, Port, Database name, User name, Password, and turn **Use SSL** on for Aiven.
-2. Click **Test connection**. It should say *"Connected … N user account(s). Ready."*
-3. Click **Save & start**.
-
-> This isn't the database you back up. You pick Backup FROM and Restore TO inside the app for every run.
+### First start: sign in and activate
+There are **no database settings** in the app — it uses your account on the website.
+1. **Sign in** with your website account, or **Create one** (new accounts may need an admin's approval).
+2. The **Activate** screen appears: enter your **license key** (from *Plans & billing → License key* on the website), or **Start free plan** (3 free operations).
 
 ### Use
-1. **Sign in** with your website account, or **Create one**. New accounts need an admin's approval, the same as on the website.
+1. Sign in (and activate, the first time on this computer).
 2. **Backup FROM**: your staging/source database (e.g. Aiven), with SSL **on**.
 3. **Restore TO**: first choose **Restore into**:
    - **Local database**: a database on this computer, host `localhost`, SSL **off**.
@@ -59,27 +55,26 @@ On the first start, a **Settings** window opens. This is the database that store
 
 Admins also get **Users & access** in the sidebar to approve or reject accounts. Approvals are shared with the website.
 
-### Menu & settings
+### Menu
 The menu bar is hidden; press **Alt** to show it.
-- **App → Settings…** (`Ctrl+,`): change the app database.
-- **App → Restart backend**, **App → Open logs folder**
+- **App → Restart**, **App → Open logs folder**
 - **View → Reload** (`Ctrl+R`), zoom, full screen
 
 | What | Where |
 | --- | --- |
-| Settings | `%APPDATA%\DB Backup & Restore\config.json` (password encrypted with Windows' DPAPI) |
-| Logs | `%APPDATA%\DB Backup & Restore\logs\backend.log` |
+| Window size / local port | `%APPDATA%DB Backup & Restoreconfig.json` (no credentials are stored) |
+| Logs | `%APPDATA%DB Backup & Restorelogsackend.log` |
 
 ### Troubleshooting
 | Message | Fix |
 | --- | --- |
-| *Waiting for the database: … does not exist yet / pending migrations* | The app database hasn't been migrated. Run `npm run migrate` (and `npm run seed`) in `db-backup-system-bakcend` with those credentials. The app retries automatically, no restart needed. |
-| *Wrong user name or password* / *host not found* | **App → Settings…**, fix the details, then **Test connection**. |
+| *Waiting for the server / Cannot reach …* | Check your internet connection. The app retries automatically. |
+| *License key … expired / revoked / already registered / too many computers* | The message says what to do; manage your key in *Plans & billing* on the website. |
+| *Free operations used up* | Free operations are counted per account and per computer on the server; subscribe to Premium. |
 | Restore TO *connection refused* | Your local PostgreSQL isn't running, or the port is wrong. |
-| *Restore TO cannot be "…" — that database holds this tool's user accounts* | Pick a different local database as the destination. |
 | Anything else | **App → Open logs folder** and check `backend.log`. |
 
-**Uninstall:** use *Settings → Apps → DB Backup & Restore → Uninstall*. Your settings in `%APPDATA%` are kept; delete that folder to remove them.
+**Uninstall:** *Settings → Apps → DB Backup & Restore → Uninstall* removes the app **and** its data folder (sign-in session, logs), so a reinstall starts fresh. Your account, plan, free operations and license activations live on the server and are not affected.
 
 ---
 
@@ -119,13 +114,15 @@ To do it by hand instead, run `npm run dist`, then on GitHub go to *Releases →
 
 > To use a different repository, change `owner` / `repo` under `build.publish` in `package.json` **and** `INSTALLER_SOURCE_URL` in `db-backup-system-bakcend/src/controllers/desktop.controller.js`.
 
-### Optional: a pre-configured installer for your team
-To skip the first-start setup, copy `config/defaults.example.json` to `config/defaults.json`, fill in the app database (your Aiven details), and run `npm run dist`. The installer then starts ready to use.
-
-> ⚠️ The credentials are then **inside the installer**. Anyone who has the file can read them. Only share it inside your team. `config/defaults.json` is in `.gitignore`, so never commit it.
+### Build configuration (`config/defaults.json`)
+Copy `config/defaults.example.json` to `config/defaults.json` and set the website backend:
+```json
+{ "apiUrl": "https://<your-api>", "websiteUrl": "https://<your-website>", "allowDockerLocalDb": false }
+```
+It contains **no database details** — the build refuses a `"db"` block. The app database is configured only on the server (`.env`).
 
 ### How it works
-- `main/main.js` creates the window, shows the startup screen, and handles settings, the menu and security. The window only loads the local app; external links open in your browser.
-- `main/backend.js` starts `app/backend/src/server.js` with Electron's built-in Node on `127.0.0.1:47800` (or a free port), passes it the settings as environment variables, and waits for `/api/health`.
-- The backend serves the built React app, so the window shows exactly the website's UI. API calls go to the same local origin.
-- `renderer/` holds the startup and settings screens, in the same purple theme.
+- `main/main.js` creates the window, shows the startup screen, the menu and security rules. The window only loads the local app; external links (website, Stripe) open in your browser.
+- `main/backend.js` starts `app/backend/src/server.js` in **agent mode** (`AGENT_REMOTE_URL`) on `127.0.0.1:47800` with a hashed machine id (`main/device.js`). It has no database settings.
+- The agent serves the website's UI. Backups & restores run on this computer after the website approves each one (plan, license, free operations); everything else (sign-in, licenses, billing, history, admin) is forwarded to the website API.
+- `renderer/` holds the startup screen.
