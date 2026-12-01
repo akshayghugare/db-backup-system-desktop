@@ -78,6 +78,19 @@ const rememberBounds = () => {
   return config.save(settings).catch(() => undefined); // not critical
 };
 
+/** Reads the language/theme the user picked in the app (its own browser storage) so the startup screen matches next time. */
+const rememberPreferences = async () => {
+  if (!mainWindow || mainWindow.isDestroyed() || !settings || !appOrigin) return;
+  if (!mainWindow.webContents.getURL().startsWith(appOrigin)) return;
+  const read = mainWindow.webContents.executeJavaScript(
+    'JSON.stringify({ language: localStorage.getItem("db-backup-local:language"), theme: localStorage.getItem("db-backup-local:theme") })',
+    true
+  );
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
+  const raw = await Promise.race([read, timeout]).catch(() => null);
+  if (raw) settings.preferences = config.cleanPreferences(JSON.parse(raw));
+};
+
 const createMainWindow = () => {
   mainWindow = new BrowserWindow({
     ...restoreBounds(),
@@ -86,7 +99,7 @@ const createMainWindow = () => {
     show: false,
     title: APP_NAME,
     icon: ICON,
-    backgroundColor: "#0b0814",
+    backgroundColor: { midnight: "#070b14", white: "#f6f5fb" }[settings?.preferences?.theme] || "#0b0814",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -101,7 +114,17 @@ const createMainWindow = () => {
   if (settings?.window?.maximized) mainWindow.maximize();
 
   mainWindow.once("ready-to-show", () => mainWindow.show());
-  mainWindow.on("close", () => void rememberBounds());
+  let saved = false;
+  mainWindow.on("close", (event) => {
+    if (saved) return;
+    // Save the window size and the chosen language/theme first, then close for real.
+    event.preventDefault();
+    saved = true;
+    rememberPreferences()
+      .catch(() => undefined)
+      .then(() => rememberBounds())
+      .finally(() => mainWindow && !mainWindow.isDestroyed() && mainWindow.close());
+  });
   mainWindow.on("closed", () => (mainWindow = null));
   mainWindow.on("page-title-updated", (event, title) => {
     // Keep the app name in the title bar; the web app adds progress like "45% · Copying…".
@@ -132,7 +155,8 @@ const createMainWindow = () => {
 const showStartupScreen = () => {
   if (!mainWindow) return;
   const current = mainWindow.webContents.getURL();
-  if (!isRendererUrl(current)) void mainWindow.loadFile(path.join(RENDERER, "splash.html"));
+  const prefs = config.cleanPreferences(settings?.preferences);
+  if (!isRendererUrl(current)) void mainWindow.loadFile(path.join(RENDERER, "splash.html"), { query: { lang: prefs.language, theme: prefs.theme } });
   else mainWindow.webContents.send("desktop:state", state);
 };
 

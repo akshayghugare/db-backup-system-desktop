@@ -16,6 +16,14 @@ const path = require("node:path");
 const { app } = require("electron");
 
 const DEFAULT_PORT = 47800;
+const LANGUAGES = ["en", "ar", "hi"];
+const THEMES = ["purple", "midnight", "white"];
+
+/** Language + theme picked in the app (only known values are kept) — the startup screen uses them too. */
+const cleanPreferences = (value = {}) => ({
+  language: LANGUAGES.includes(value?.language) ? value.language : "en",
+  theme: THEMES.includes(value?.theme) ? value.theme : "purple",
+});
 
 const configPath = () => path.join(app.getPath("userData"), "config.json");
 
@@ -50,15 +58,16 @@ const load = async (appRoot) => {
     allowDockerLocalDb: defaults.allowDockerLocalDb === true,
     port: Number.isInteger(saved.port) ? saved.port : DEFAULT_PORT,
     window: saved.window ?? null,
+    preferences: cleanPreferences(saved.preferences),
   };
 };
 
 const save = async (config) => {
-  const data = { port: config.port, window: config.window ?? null };
+  const data = { port: config.port, window: config.window ?? null, preferences: cleanPreferences(config.preferences) };
   fs.mkdirSync(path.dirname(configPath()), { recursive: true });
   const temp = `${configPath()}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
   fs.renameSync(temp, configPath());
 };
 
-module.exports = { DEFAULT_PORT, configPath, load, save };
+module.exports = { DEFAULT_PORT, cleanPreferences, configPath, load, save };

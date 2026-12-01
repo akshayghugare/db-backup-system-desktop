@@ -114,3 +114,33 @@ code.tech { font: 11px var(--mono); color: var(--faint); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Same themes as the web app (chosen in the app; remembered for this startup screen). */
+html[data-theme="midnight"] {
+  --page: #070b14; --panel: #0d1424; --raised: #142036; --field: #0a101d; --line: #1c2a44; --line-strong: #2a3d5f;
+  --ink: #eef3ff; --muted: #a7b4cf; --faint: #71809f; --accent: #3b82f6; --accent-soft: #93c5fd;
+}
+html[data-theme="midnight"] body {
+  background-image:
+    radial-gradient(1100px 620px at 8% -12%, rgb(59 130 246 / 0.16), transparent 60%),
+    radial-gradient(900px 520px at 100% -5%, rgb(34 211 238 / 0.08), transparent 60%);
+}
+html[data-theme="midnight"] .panel { background: rgb(13 20 36 / 0.88); }
+html[data-theme="midnight"] .brand-mark { background: linear-gradient(135deg, #3b82f6, #2563eb 55%, #06b6d4); box-shadow: 0 12px 30px -10px rgb(37 99 235 / 0.7); }
+html[data-theme="midnight"] .gradient-text { background: linear-gradient(90deg, #93c5fd, #67e8f9, #bfdbfe); -webkit-background-clip: text; background-clip: text; }
+
+html[data-theme="white"] {
+  color-scheme: light;
+  --page: #f6f5fb; --panel: #ffffff; --raised: #f1eef9; --field: #ffffff; --line: #e5e1f0; --line-strong: #d3cce6;
+  --ink: #17122b; --muted: #4f4868; --faint: #7a7392; --accent: #7c3aed; --accent-soft: #6d28d9;
+  --success: #047857; --danger: #be123c; --warning: #b45309;
+}
+html[data-theme="white"] body {
+  background-image:
+    radial-gradient(1100px 620px at 8% -12%, rgb(139 92 246 / 0.10), transparent 60%),
+    radial-gradient(900px 520px at 100% -5%, rgb(217 70 239 / 0.06), transparent 60%);
+}
+html[data-theme="white"] .panel { background: rgb(255 255 255 / 0.92); box-shadow: 0 10px 40px -22px rgb(60 40 120 / 0.2); }
+html[data-theme="white"] .gradient-text { background: linear-gradient(90deg, #6d28d9, #a21caf, #7c3aed); -webkit-background-clip: text; background-clip: text; }
+
+html[dir="rtl"] .detail { text-align: right; }
