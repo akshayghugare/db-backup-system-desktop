@@ -80,7 +80,7 @@ class Backend extends EventEmitter {
     // Start from the user's environment, but drop anything that could point the backend somewhere else.
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/^(DB_|DATABASE_URL|RENDER|HOST$|PORT$|FRONTEND_ORIGIN|JWT_|ALLOW_|SEED_|STRIPE_|BILLING_URL$|DESKTOP_DB_PASSWORD$|AGENT_|DEVICE_|LICENSE_)/i.test(key)) delete env[key];
+      if (/^(DB_|DATABASE_URL|RENDER|HOST$|PORT$|FRONTEND_ORIGIN|JWT_|ALLOW_|SEED_|STRIPE_|BILLING_URL$|DESKTOP_DB_PASSWORD$|AGENT_|DEVICE_|LICENSE_|CREDENTIALS_|GOOGLE_)/i.test(key)) delete env[key];
     }
     Object.assign(env, {
       ELECTRON_RUN_AS_NODE: "1",
