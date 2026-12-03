@@ -1,7 +1,7 @@
 {
   "name": "db-backup-desktop",
   "productName": "DB Backup & Restore",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "Desktop app for Database Backup & Restore — runs the backend on your own computer so restores into localhost work.",
   "main": "main/main.js",
