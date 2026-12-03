@@ -19,6 +19,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } 
 const { Backend } = require("./backend");
 const config = require("./config");
 const { deviceId, deviceName } = require("./device");
+const { Updater } = require("./updater");
 
 const APP_NAME = "DB Backup & Restore";
 app.setName(APP_NAME);
@@ -35,6 +36,18 @@ let mainWindow = null;
 let appOrigin = null;
 let generation = 0;
 const backend = new Backend({ appRoot: APP_ROOT, logDir: LOG_DIR });
+// Set while an update is being installed: windows close and the app quits without the usual "save first" pauses.
+let updating = false;
+
+const updater = new Updater({
+  logDir: LOG_DIR,
+  beforeInstall: async () => {
+    updating = true;
+    await rememberPreferences().catch(() => undefined);
+    await rememberBounds();
+    await backend.stop();
+  },
+});
 
 /** State shown on the startup screen. phase: starting | waiting | error | ready */
 let state = { phase: "starting", title: "Starting", message: "Starting…", detail: null, step: 0 };
@@ -55,6 +68,11 @@ const isRendererUrl = (url) => {
   }
 };
 const fromRenderer = (event) => isRendererUrl(event.senderFrame?.url || "");
+/** The startup screen or the app itself (served by the local agent) — never anything remote. */
+const fromOwnPage = (event) => {
+  const url = event.senderFrame?.url || "";
+  return isRendererUrl(url) || Boolean(appOrigin && (url === appOrigin || url.startsWith(`${appOrigin}/`)));
+};
 
 /* ------------------------------------------------------------------ */
 /* Window                                                              */
@@ -116,7 +134,7 @@ const createMainWindow = () => {
   mainWindow.once("ready-to-show", () => mainWindow.show());
   let saved = false;
   mainWindow.on("close", (event) => {
-    if (saved) return;
+    if (saved || updating) return;
     // Save the window size and the chosen language/theme first, then close for real.
     event.preventDefault();
     saved = true;
@@ -239,6 +257,43 @@ ipcMain.handle("desktop:retry", guard(() => restart()));
 ipcMain.handle("desktop:openLogs", guard(() => shell.openPath(LOG_DIR)));
 
 /* ------------------------------------------------------------------ */
+/* Updates (startup screen and the app window)                         */
+/* ------------------------------------------------------------------ */
+
+const updateGuard = (handler) => (event, ...args) => {
+  if (!fromOwnPage(event)) throw new Error("Not allowed");
+  return handler(...args);
+};
+ipcMain.handle("desktop:update:get", updateGuard(() => updater.getStatus()));
+ipcMain.handle("desktop:update:check", updateGuard(() => updater.check()));
+ipcMain.handle("desktop:update:download", updateGuard(() => updater.download()));
+ipcMain.handle("desktop:update:install", updateGuard(() => updater.install()));
+
+updater.on("status", (status) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:update", status);
+});
+updater.on("focus-request", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+const checkForUpdatesFromMenu = async () => {
+  if (!updater.supported) {
+    void dialog.showMessageBox(mainWindow, { type: "info", title: "Updates", message: "Updates are only available in the installed app." });
+    return;
+  }
+  const status = await updater.check();
+  if (status.state === "up-to-date") {
+    void dialog.showMessageBox(mainWindow, { type: "info", title: "Updates", message: `You have the latest version (${app.getVersion()}).` });
+  } else if (status.state === "error") {
+    void dialog.showMessageBox(mainWindow, { type: "warning", title: "Updates", message: status.error || "Could not check for updates." });
+  }
+  // "available": the app window shows the update banner with "Update Now".
+};
+
+/* ------------------------------------------------------------------ */
 /* Menu (hidden; press Alt to show)                                    */
 /* ------------------------------------------------------------------ */
 
@@ -269,6 +324,8 @@ const buildMenu = () =>
     {
       label: "Help",
       submenu: [
+        { label: "Check for updates…", click: () => void checkForUpdatesFromMenu() },
+        { type: "separator" },
         {
           label: `About ${APP_NAME}`,
           click: () =>
@@ -306,13 +363,14 @@ if (!app.requestSingleInstanceLock()) {
     settings = await config.load(APP_ROOT);
     createMainWindow();
     void boot();
+    updater.start();
   });
 
   app.on("window-all-closed", () => app.quit());
 
   let quitting = false;
   app.on("before-quit", (event) => {
-    if (quitting) return;
+    if (quitting || updating) return;
     event.preventDefault();
     quitting = true;
     Promise.allSettled([rememberBounds(), backend.stop()]).finally(() => app.quit());

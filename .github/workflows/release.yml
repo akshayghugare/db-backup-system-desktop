@@ -1,0 +1,219 @@
+# Builds the Windows desktop app from the current backend + frontend + desktop code and publishes it as a GitHub
+# Release — installer + latest.yml + blockmap. Installed apps find it through electron-updater and offer "Update Now";
+# the website's "Download desktop app" button serves the same installer (releases/latest/download/…).
+#
+# Runs when:
+#   - code is pushed to main in THIS repo (desktop wrapper),
+#   - the backend or frontend repo was deployed (their workflow sends a "source-updated" repository_dispatch),
+#   - started by hand (Actions → Release desktop app → Run workflow), optionally choosing major / minor / patch.
+#
+# Nothing to do by hand: the version is raised automatically (see .github/scripts/release-version.mjs), committed
+# back as "chore(release): vX.Y.Z", and the release is published only after every file is uploaded.
+# Add "[skip release]" to a commit message to push without releasing.
+
+name: Release desktop app
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "config/defaults.example.json"
+  repository_dispatch:
+    types: [source-updated]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (auto = from commit messages)"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+# One release at a time, in order; a queued run picks up everything pushed meanwhile (and is skipped if that code was
+# already released).
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  BACKEND_REPO: ${{ vars.BACKEND_REPO || format('{0}/db-backup-system-bakcend', github.repository_owner) }}
+  FRONTEND_REPO: ${{ vars.FRONTEND_REPO || format('{0}/db-backup-system-frontend', github.repository_owner) }}
+
+jobs:
+  release:
+    name: Build & publish
+    if: >-
+      github.event_name != 'push' ||
+      (!contains(github.event.head_commit.message, '[skip release]') && !startsWith(github.event.head_commit.message, 'chore(release):'))
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The build script expects the three folders side by side.
+      - name: Check out desktop
+        uses: actions/checkout@v4
+        with:
+          path: db-backup-system-desktop
+          ref: main
+          fetch-depth: 0
+
+      - name: Check out backend
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BACKEND_REPO }}
+          ref: main
+          path: db-backup-system-bakcend
+          # Private source repos need a token with read access (secret SOURCE_REPOS_TOKEN); public ones work without.
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || github.token }}
+
+      - name: Check out frontend
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FRONTEND_REPO }}
+          ref: main
+          path: db-backup-system-frontend
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || github.token }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            db-backup-system-desktop/package-lock.json
+            db-backup-system-bakcend/package-lock.json
+            db-backup-system-frontend/package-lock.json
+
+      - name: Work out the version
+        id: version
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DESKTOP_DIR: db-backup-system-desktop
+          BACKEND_DIR: ${{ github.workspace }}/db-backup-system-bakcend
+          FRONTEND_DIR: ${{ github.workspace }}/db-backup-system-frontend
+          BUMP_INPUT: ${{ github.event.inputs.bump || 'auto' }}
+          DISPATCH_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+        run: node db-backup-system-desktop/.github/scripts/release-version.mjs
+
+      - name: Already released
+        if: steps.version.outputs.skip == 'true'
+        run: echo "::notice::This exact code is already released (${{ steps.version.outputs.key }}). Nothing to do."
+
+      - name: Install desktop dependencies
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Install frontend dependencies
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-frontend
+        run: npm ci --no-audit --no-fund
+
+      # Optional: override the server addresses from repository variables (otherwise config/defaults.json is used).
+      - name: Desktop build settings
+        if: steps.version.outputs.skip != 'true' && (vars.DESKTOP_API_URL != '' || vars.DESKTOP_WEBSITE_URL != '')
+        working-directory: db-backup-system-desktop
+        env:
+          API_URL: ${{ vars.DESKTOP_API_URL }}
+          WEBSITE_URL: ${{ vars.DESKTOP_WEBSITE_URL }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = "config/defaults.json";
+            const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+            if (process.env.API_URL) current.apiUrl = process.env.API_URL;
+            if (process.env.WEBSITE_URL) current.websiteUrl = process.env.WEBSITE_URL;
+            fs.writeFileSync(file, JSON.stringify(current, null, 2) + "\n");
+            console.log(current);
+          '
+
+      - name: Commit the new version
+        if: steps.version.outputs.skip != 'true'
+        id: commit
+        working-directory: db-backup-system-desktop
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "Version $VERSION is already in package.json."
+          else
+            git commit -m "chore(release): v$VERSION [skip ci]"
+            for attempt in 1 2 3; do
+              git push origin HEAD:main && break
+              git pull --rebase origin main
+            done
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # A draft first: users only see the release once the installer AND latest.yml are uploaded.
+      - name: Create draft release
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ steps.commit.outputs.sha }}
+          NOTES: ${{ steps.version.outputs.notes_file }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Removing the unfinished draft v$VERSION left by an earlier run"
+            gh release delete "v$VERSION" --yes
+          fi
+          gh release create "v$VERSION" --draft --title "DB Backup & Restore $VERSION" --notes-file "$NOTES" --target "$TARGET"
+
+      - name: Build and upload the installer
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The installer is not code-signed; skip looking for a certificate.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # Upload into the draft created above (package.json says releaseType "release" for manual npm run release).
+          EP_DRAFT: "true"
+        run: |
+          node scripts/build-app.js
+          npx electron-builder --win --publish always
+
+      - name: Check the uploaded files
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          assets=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
+          echo "$assets"
+          for required in "DB-Backup-Restore-Setup.exe" "latest.yml" "DB-Backup-Restore-Setup.exe.blockmap"; do
+            echo "$assets" | grep -qx "$required" || { echo "::error::$required was not uploaded"; exit 1; }
+          done
+
+      - name: Publish the release
+        if: steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: ${{ steps.version.outputs.notes_file }}
+        run: |
+          gh release edit "v$VERSION" --draft=false --latest --notes-file "$NOTES"
+          echo "::notice::Published v$VERSION (${{ steps.version.outputs.bump }}, previous ${{ steps.version.outputs.previous }}). Installed apps will offer the update."
+
+      - name: Remove the unfinished draft
+        if: failure() && steps.version.outputs.skip != 'true'
+        working-directory: db-backup-system-desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release delete "v$VERSION" --yes
+          fi

@@ -92,7 +92,43 @@ npm run dist:dir      # unpacked app only (faster) → release/win-unpacked/
 
 Bump `"version"` in `package.json` before building a release you hand out.
 
-### Publish a release (powers the website's "Download desktop app" button)
+### Automatic updates (installed apps)
+The installed app updates itself from this repository's GitHub Releases (`main/updater.js`, electron-updater):
+- It checks shortly after start and then every 30 minutes (also *Help → Check for updates…*).
+- When a newer release exists, the app shows **Update available → Update Now** and a Windows notification.
+- **Update Now** downloads the update (with progress), installs it silently and restarts on the new version. The sign-in session, settings and logs are kept.
+- **Later** keeps the reminder *"Please update your app to continue using the latest features."* on screen, and the full prompt comes back every 20 minutes and on every start.
+
+An update needs `latest.yml` (plus the installer and its `.blockmap`) in the release. `npm run release` and the workflow below upload all three. Releases that only contain the `.exe`, uploaded by hand, can't be found by the updater. Apps older than the first version with the updater (1.0.5) must be installed once more by hand; after that they update themselves.
+
+The website shows the same **Update Now** banner when a newer website version has been deployed (it compares the page's build id with `/version.json`). Clicking it reloads the page.
+
+### Automated releases (GitHub Actions)
+Nothing has to be done by hand: push to `main` and the new version reaches the website and the installed apps.
+
+| Repository | Workflow | What it does |
+| --- | --- | --- |
+| `db-backup-system-bakcend` | `.github/workflows/deploy.yml` | `npm run check` → Render deploy (deploy hook) → waits until `/api/health` reports the new commit → asks the desktop repo to release |
+| `db-backup-system-frontend` | `.github/workflows/deploy.yml` | `npm run build` → Render deploy → waits until `/version.json` shows the new commit → asks the desktop repo to release |
+| `db-backup-system-desktop` | `.github/workflows/release.yml` | On a push here, a request from the two repos above, or *Run workflow*: picks the next version, commits it (`chore(release): vX.Y.Z`), builds the Windows installer from the current code of all three repos, uploads the installer, `latest.yml` and the blockmap to a draft, checks them, then publishes the release |
+
+**Versions** (semantic, from the latest release): `feat!:` / `BREAKING CHANGE` / `[major]` → major, `feat:` / `[minor]` → minor, anything else → patch. *Run workflow* can force major / minor / patch. Versions are always unique, and a release whose exact code (desktop + backend + frontend commits) was already released is skipped. Runs queue one at a time. Add `[skip release]` (or `[skip deploy]` in the backend/frontend) to a commit message to skip those steps.
+
+**One-time setup** (*Settings → Secrets and variables → Actions* in each repo):
+
+| Repo | Name | Kind | Value |
+| --- | --- | --- | --- |
+| backend | `RENDER_DEPLOY_HOOK_URL` | secret | Render → backend service → Settings → *Deploy Hook*. Then set Render *Auto-Deploy* to **Off** (or leave this empty and keep Render's auto-deploy; the workflow then just waits for it). |
+| backend | `BACKEND_URL` | variable | `https://db-backup-system-bakcend.onrender.com` |
+| frontend | `RENDER_DEPLOY_HOOK_URL` | secret | Render → static site → Settings → *Deploy Hook* (same note on Auto-Deploy) |
+| frontend | `FRONTEND_URL` | variable | `https://db-backup-system-frontend.onrender.com` |
+| backend + frontend | `DESKTOP_RELEASE_TOKEN` | secret | Fine-grained token with **Contents: Read and write** on `db-backup-system-desktop` |
+| desktop | `SOURCE_REPOS_TOKEN` | secret | Only if the backend/frontend repos are private: fine-grained token with **Contents: Read** on both |
+| desktop | `DESKTOP_API_URL`, `DESKTOP_WEBSITE_URL` | variables | Optional; override `config/defaults.json` in the build |
+
+The desktop workflow pushes the version commit to `main` with the built-in token. If `main` is protected, allow GitHub Actions to push to it.
+
+### Publish a release by hand (fallback; powers the website's "Download desktop app" button)
 The website's **Desktop app** button, the download button in the *"restore not possible"* banner, and the link on the login page all download **directly from your website**: `https://<your-backend>/api/desktop/download`. Visitors never see or visit GitHub.
 
 How it works: the installer (about 120 MB) is too big for git (100 MB limit) and for Render's disk (wiped on every deploy). So it's *stored* as a GitHub Release asset, and your backend streams it to the visitor with `Content-Disposition: attachment`. The backend always fetches `releases/latest/download/DB-Backup-Restore-Setup.exe`, so publishing a new release updates the website download automatically. Until a release exists, the website says *"not available yet"* instead of showing an error.
@@ -110,7 +146,7 @@ npm run release
 
 This builds the installer from the current backend and frontend code and uploads it to a new GitHub Release. The website button serves it straight away.
 
-To do it by hand instead, run `npm run dist`, then on GitHub go to *Releases → Draft a new release*, attach `release/DB-Backup-Restore-Setup.exe` (keep that exact file name), and publish.
+To do it by hand instead, run `npm run dist`, then on GitHub go to *Releases → Draft a new release*, attach `release/DB-Backup-Restore-Setup.exe` (keep that exact file name) **plus `release/latest.yml` and `release/DB-Backup-Restore-Setup.exe.blockmap`** (without them installed apps cannot update themselves), and publish.
 
 > To use a different repository, change `owner` / `repo` under `build.publish` in `package.json` **and** `INSTALLER_SOURCE_URL` in `db-backup-system-bakcend/src/controllers/desktop.controller.js`.
 
