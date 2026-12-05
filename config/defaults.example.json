@@ -1,5 +1,5 @@
 {
-  "apiUrl": "https://db-backup-system-bakcend.onrender.com",
-  "websiteUrl": "https://db-backup-system-frontend.onrender.com",
+  "apiUrl": "http://localhost:4800",
+  "websiteUrl": "http://localhost:5175",
   "allowDockerLocalDb": false
 }

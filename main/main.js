@@ -269,6 +269,38 @@ ipcMain.handle("desktop:update:check", updateGuard(() => updater.check()));
 ipcMain.handle("desktop:update:download", updateGuard(() => updater.download()));
 ipcMain.handle("desktop:update:install", updateGuard(() => updater.install()));
 
+/* ------------------------------------------------------------------ */
+/* SQLite file picker (the app window)                                 */
+/* ------------------------------------------------------------------ */
+
+const SQLITE_FILTERS = [
+  { name: "SQLite database", extensions: ["db", "sqlite", "sqlite3", "db3", "s3db", "sl3"] },
+];
+
+// "open": an existing file (Backup FROM, or an existing Restore TO); "save": a file that may not exist yet (Restore TO).
+// Returns the chosen path, or null when the dialog is cancelled.
+ipcMain.handle(
+  "desktop:files:pickDatabase",
+  updateGuard(async (options) => {
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    if (options?.mode === "save") {
+      const result = await dialog.showSaveDialog(parent, {
+        title: "Restore TO — SQLite database file",
+        buttonLabel: "Use this file",
+        filters: SQLITE_FILTERS,
+        properties: ["createDirectory", "showOverwriteConfirmation"],
+      });
+      return result.canceled || !result.filePath ? null : result.filePath;
+    }
+    const result = await dialog.showOpenDialog(parent, {
+      title: "Choose a SQLite database file",
+      filters: [...SQLITE_FILTERS, { name: "All files", extensions: ["*"] }],
+      properties: ["openFile"],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  })
+);
+
 updater.on("status", (status) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:update", status);
 });

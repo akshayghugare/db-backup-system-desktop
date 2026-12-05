@@ -32,4 +32,9 @@ if (ownPage) {
       return () => ipcRenderer.removeListener("desktop:update", listener);
     },
   });
+
+  // SQLite: pick a database file on this computer (only the chosen path is returned — the page never reads the file).
+  contextBridge.exposeInMainWorld("desktopFiles", {
+    pickDatabaseFile: (options) => ipcRenderer.invoke("desktop:files:pickDatabase", { mode: options?.mode === "save" ? "save" : "open" }),
+  });
 }
